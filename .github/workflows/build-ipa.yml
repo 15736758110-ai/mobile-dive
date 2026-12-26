@@ -1,0 +1,133 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - ci-report.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境探查
+        run: |
+          {
+            echo "# CI 环境"
+            echo ""
+            echo "- runner: $RUNNER_OS $(sw_vers -productVersion)"
+            echo "- 时间: $(date -u)"
+            echo ""
+            echo "## 已安装 Xcode"
+            echo '```'
+            ls -d /Applications/Xcode*.app 2>/dev/null || echo 'none'
+            echo '```'
+            echo "## 默认 xcodebuild"
+            echo '```'
+            xcodebuild -version 2>&1 || true
+            echo '```'
+            echo "## 默认 iOS SDK"
+            echo '```'
+            xcrun --sdk iphoneos --show-sdk-version 2>&1 || true
+            echo '```'
+          } > env-report.md
+          cat env-report.md
+
+      - name: 选择 Xcode 27
+        run: |
+          pick=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$pick" ]; then
+            pick=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          echo "选中: $pick"
+          if [ -n "$pick" ]; then sudo xcode-select -s "$pick"; fi
+          xcodebuild -version || true
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>&1 || true)"
+
+      - name: 安装 Rust 1.95.0
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.95.0
+          . "$HOME/.cargo/env"
+          rustup target add --toolchain 1.95.0 aarch64-apple-ios
+          cargo --version
+
+      - name: 准备工程
+        run: |
+          . "$HOME/.cargo/env"
+          brew install xcodegen
+          FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh 2>&1 | tee prepare.log
+
+      - name: 编译未签名 archive
+        run: |
+          cd build/TestFlight/src
+          xcodebuild -resolvePackageDependencies -project MobileDive.xcodeproj -scheme MobileDive 2>&1 | tee resolve.log
+          set -o pipefail
+          xcodebuild archive \
+            -project MobileDive.xcodeproj \
+            -scheme MobileDive \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/MobileDive.xcarchive" \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee build.log
+
+      - name: 打包 IPA
+        run: |
+          APP=$(find build/TestFlight/src/MobileDive.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
+          echo "app: $APP"
+          test -n "$APP"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out
+          zip -qry "$GITHUB_WORKSPACE/MobileDive-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          ls -lh MobileDive-unsigned.ipa
+          unzip -l MobileDive-unsigned.ipa | head -20
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MobileDive-unsigned-ipa
+          path: MobileDive-unsigned.ipa
+          if-no-files-found: warn
+
+      - name: 回写报告
+        if: always()
+        run: |
+          {
+            echo "# 构建报告"
+            echo ""
+            echo "- 状态: ${{ job.status }}"
+            echo "- commit: $GITHUB_SHA"
+            echo ""
+            cat env-report.md 2>/dev/null || true
+            echo ""
+            echo "## prepare 日志尾部"
+            echo '```'
+            tail -40 prepare.log 2>/dev/null || echo '无'
+            echo '```'
+            echo "## 编译日志尾部"
+            echo '```'
+            tail -60 build/TestFlight/src/build.log 2>/dev/null || echo '无'
+            echo '```'
+            echo "## 产物"
+            echo '```'
+            ls -lh MobileDive-unsigned.ipa 2>/dev/null || echo '未生成'
+            echo '```'
+          } > ci-report.md
+          git config user.name 'ci'
+          git config user.email 'ci@users.noreply.github.com'
+          git add ci-report.md
+          git commit -m 'ci: 更新构建报告' || true
+          git push origin HEAD:main || true
