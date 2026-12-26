@@ -39,19 +39,22 @@ jobs:
           } > env-report.md
           cat env-report.md
 
-      - name: 选择 Xcode 27 并下载 Metal 工具链
+      - name: 选择正式版 Xcode 27 并补装 Metal 工具链
         run: |
-          pick=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+          # 排除 Release Candidate（RC 版缺 Metal 组件，见 runner-images #14013/#14548）
+          pick=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -viE "Release_Candidate|RC" | sort -V | tail -1 || true)
           if [ -z "$pick" ]; then
             pick=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
           fi
           echo "选中: $pick"
           if [ -n "$pick" ]; then sudo xcode-select -s "$pick"; fi
+          sudo xcodebuild -runFirstLaunch || true
           xcodebuild -version || true
           echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>&1 || true)"
-          echo "下载 Metal Toolchain 组件..."
-          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -20
-          ls /Applications/Xcode*/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal 2>&1 || true
+          echo "补装 Metal Toolchain 组件..."
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -20 || true
+          echo "metal 二进制: $(which metal || true)"
+          ls -l "$pick/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal" 2>&1 || true
 
       - name: 安装 Rust 1.95.0
         run: |
