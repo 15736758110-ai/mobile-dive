@@ -39,7 +39,7 @@ jobs:
           } > env-report.md
           cat env-report.md
 
-      - name: 选择 Xcode 27
+      - name: 选择 Xcode 27 并下载 Metal 工具链
         run: |
           pick=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
           if [ -z "$pick" ]; then
@@ -49,6 +49,9 @@ jobs:
           if [ -n "$pick" ]; then sudo xcode-select -s "$pick"; fi
           xcodebuild -version || true
           echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>&1 || true)"
+          echo "下载 Metal Toolchain 组件..."
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -20
+          ls /Applications/Xcode*/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal 2>&1 || true
 
       - name: 安装 Rust 1.95.0
         run: |
